@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cafa5"
+version = "0.1.0"
+description = "CAFA 5 Protein Function Prediction pipeline: PLM embeddings + homology + GO-DAG-aware weighted F-max"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "weber" }]
+keywords = ["bioinformatics", "protein-function", "gene-ontology", "cafa", "esm2"]
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=1.5",
+    "scikit-learn>=1.2",
+]
+
+[project.optional-dependencies]
+embed = ["torch", "transformers", "sentencepiece"]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["cafa5"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

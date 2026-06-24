@@ -1,0 +1,31 @@
+# data & artifacts
+data/
+work/
+*.npz
+*.npy
+*.tsv
+*.fasta
+*.obo
+hits.tsv
+submission*.tsv
+!sample_submission.tsv
+
+# python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+.vscode/
+.idea/

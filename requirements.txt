@@ -1,0 +1,8 @@
+# core pipeline (CPU: DAG, metric, data, baseline, ensemble)
+numpy>=1.24
+pandas>=1.5
+scikit-learn>=1.2
+
+# embedding + MLP steps (GPU recommended) -- install separately if needed:
+#   pip install torch transformers sentencepiece
+# homology step needs the `diamond` binary (conda install -c bioconda diamond)
