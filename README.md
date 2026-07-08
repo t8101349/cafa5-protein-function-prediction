@@ -62,6 +62,7 @@ kaggle/               self-contained, single-file version for Kaggle
   kaggle_cafa5.py     source of truth (cells split on `# %%`)
   kaggle_cafa5.ipynb  generated; "Import Notebook" on Kaggle and run top-to-bottom
 docs/ARCHITECTURE.md  data-flow diagrams + the alignment invariant
+docs/MODEL.md         ESM-2 → MLP model structure diagram
 tests/                pytest unit tests for the data-free core
 ```
 
