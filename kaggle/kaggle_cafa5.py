@@ -1,22 +1,25 @@
-# CAFA 5 — self-contained Kaggle pipeline.
-# Paste each "# %%" block into its own Kaggle notebook cell.
-# Settings: Accelerator = GPU, Internet = ON (needed to download ESM-2 weights).
-# Add the competition data to the notebook (it mounts at the path below).
+# CAFA 5 - self-contained Kaggle pipeline (single run, end-to-end).
+# Paste each "# %%" block into its own Kaggle notebook cell, or Import this .ipynb.
+# Settings: Accelerator = GPU, Internet = ON (to download ESM-2 weights + diamond).
+# Add the competition data to the notebook; confirm the DATA path in CELL 1.
 
 # %% [CELL 1] paths, imports, GO DAG, metric -------------------------------
-import os, glob, subprocess, shutil
+import os, sys, glob, subprocess, shutil
 from collections import defaultdict
 import numpy as np
 import pandas as pd
 import torch, torch.nn as nn
 from sklearn.model_selection import train_test_split
 
-DATA = "/kaggle/input/cafa-5-protein-function-prediction"
+# NOTE: competition data mounts here; if your path differs, fix this one line.
+DATA = "/kaggle/input/competitions/cafa-5-protein-function-prediction"
 WORK = "/kaggle/working"
 TRAIN_FASTA = f"{DATA}/Train/train_sequences.fasta"
 TRAIN_TERMS = f"{DATA}/Train/train_terms.tsv"
 OBO         = f"{DATA}/Train/go-basic.obo"
+TRAIN_TAX   = f"{DATA}/Train/train_taxonomy.tsv"
 TEST_FASTA  = f"{DATA}/Test (Targets)/testsuperset.fasta"
+TEST_TAX    = f"{DATA}/Test (Targets)/testsuperset-taxon-list.tsv"
 IA_FILE     = f"{DATA}/IA.txt"
 ASPECTS = ["BPO", "CCO", "MFO"]
 TOP_TERMS = {"BPO": 1500, "CCO": 800, "MFO": 1000}
@@ -96,7 +99,7 @@ def weighted_fmax(y_true, y_score, ia=None, thr=None):
     return best
 
 
-# %% [CELL 2] data loaders -------------------------------------------------
+# %% [CELL 2] data loaders + submission writer -----------------------------
 def read_fasta(path):
     seqs, pid, buf = {}, None, []
     with open(path, encoding="utf-8") as fh:
@@ -158,6 +161,7 @@ def load_ia(vocab):
 
 
 def write_submission(path, proteins, blocks, min_score=1e-3):
+    """Tab-separated, no header, GO: prefix, <=MAX terms/protein. No quoting."""
     per = [dict() for _ in proteins]
     for vocab, sc in blocks:
         for j, term in enumerate(vocab):
@@ -181,7 +185,7 @@ train_ids = sorted(train_seqs); test_ids = sorted(test_seqs)
 print(f"train={len(train_ids)} test={len(test_ids)} terms={len(terms)}")
 
 
-# %% [CELL 3] naive baseline (CPU, ~minutes) -> first submission -----------
+# %% [CELL 3] naive baseline (CPU) -> sanity submission --------------------
 blocks = []
 for aspect in ASPECTS:
     vocab = build_vocab(terms, dag, aspect); ia = load_ia(vocab)
@@ -195,14 +199,12 @@ del blocks
 
 
 # %% [CELL 3b] per-taxon naive prior (CPU) ---------------------------------
-# Term frequency conditioned on species, smoothed toward the global frequency.
-# Beats the global naive because many GO terms are strongly species-biased.
-TRAIN_TAX = f"{DATA}/Train/train_taxonomy.tsv"
-TEST_TAX  = f"{DATA}/Test (Targets)/testsuperset-taxon-list.tsv"
-ALPHA = 50.0   # backoff strength: higher => trust the global freq more for rare taxa
+# Species-conditioned term frequency, smoothed toward the global frequency.
+ALPHA = 50.0   # higher => trust global freq more for rare/unseen taxa
 
 def load_taxonomy(path):
-    df = pd.read_csv(path, sep="\t", header=None, dtype=str)
+    # encoding="latin1": some taxon-list rows contain non-UTF8 bytes
+    df = pd.read_csv(path, sep="\t", header=None, dtype=str, encoding="latin1")
     if not str(df.iloc[0, 1]).strip().isdigit():   # drop a header row if present
         df = df.iloc[1:]
     return dict(zip(df.iloc[:, 0].str.strip(), df.iloc[:, 1].str.strip()))
@@ -212,7 +214,7 @@ test_tax  = load_taxonomy(TEST_TAX)
 print(f"taxa: train={len(set(train_tax.values()))} test={len(set(test_tax.values()))}")
 
 def taxon_prior(Y, row_tax, query_tax, alpha=ALPHA):
-    g = Y.mean(0)                                  # global frequency [V]
+    g = Y.mean(0)
     sums, cnts = {}, {}
     for i, tx in enumerate(row_tax):
         if tx not in sums:
@@ -221,7 +223,7 @@ def taxon_prior(Y, row_tax, query_tax, alpha=ALPHA):
     prior = {tx: (sums[tx] + alpha * g) / (cnts[tx] + alpha) for tx in sums}
     out = np.empty((len(query_tax), Y.shape[1]), np.float32)
     for r, tx in enumerate(query_tax):
-        out[r] = prior.get(tx, g)                  # unseen taxon -> global
+        out[r] = prior.get(tx, g)
     return out
 
 tax_blocks = []
@@ -238,8 +240,9 @@ for aspect in ASPECTS:
     tax_blocks.append((vocab, taxon_prior(Y, row_tax, q_tax)))
 
 
-# %% [CELL 4] ESM-2 embeddings (GPU) ---------------------------------------
-# pip install -q transformers sentencepiece   # run if not already present
+# %% [CELL 4] ESM-2 embeddings (GPU, hours) --------------------------------
+subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                "transformers", "sentencepiece"], check=False)
 from transformers import AutoTokenizer, AutoModel
 
 ESM_NAME = "facebook/esm2_t33_650M_UR50D"   # -> esm2_t36_3B_UR50D if VRAM allows
@@ -260,15 +263,30 @@ def embed_esm(seqs, batch_size=8, max_len=1022):
         if i % (batch_size * 50) == 0: print(f"  {i}/{len(ids)}", end="\r")
     return ids, np.concatenate(out)
 
-ids_tr, Xtr = embed_esm(train_seqs); np.savez_compressed(f"{WORK}/emb_train.npz", ids=np.array(ids_tr), X=Xtr)
-ids_te, Xte = embed_esm(test_seqs);  np.savez_compressed(f"{WORK}/emb_test.npz",  ids=np.array(ids_te), X=Xte)
+# ids saved WITH the matrix so downstream can realign by id (see load_aligned).
+ids_tr, Xtr = embed_esm(train_seqs)
+np.savez_compressed(f"{WORK}/emb_train.npz", ids=np.array(ids_tr), X=Xtr)
+ids_te, Xte = embed_esm(test_seqs)
+np.savez_compressed(f"{WORK}/emb_test.npz", ids=np.array(ids_te), X=Xte)
 print("\nembeddings:", Xtr.shape, Xte.shape)
 
 
 # %% [CELL 5] per-aspect MLP -> predictions --------------------------------
-def l2(X): return X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-8)
-Xtr = l2(np.load(f"{WORK}/emb_train.npz")["X"].astype(np.float32))
-Xte = l2(np.load(f"{WORK}/emb_test.npz")["X"].astype(np.float32))
+# CRITICAL: embeddings are saved in FASTA order but labels use sorted ids.
+# load_aligned reorders each embedding matrix to match `order` by protein id,
+# so Xtr[i] <-> train_ids[i] <-> Y[i] and Xte[i] <-> test_ids[i]. Skipping this
+# trains on mismatched (feature,label) pairs -> near-zero leaderboard score.
+def load_aligned(path, order):
+    d = np.load(path, allow_pickle=True)
+    ids = list(d["ids"]); X = d["X"].astype(np.float32)
+    pos = {p: i for i, p in enumerate(ids)}
+    missing = [p for p in order if p not in pos]
+    assert not missing, f"{len(missing)} ids without embedding, e.g. {missing[:3]}"
+    X = X[[pos[p] for p in order]]
+    return X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-8)
+
+Xtr = load_aligned(f"{WORK}/emb_train.npz", train_ids)
+Xte = load_aligned(f"{WORK}/emb_test.npz",  test_ids)
 
 class MLP(nn.Module):
     def __init__(self, d_in, d_out, h=1024, p=0.3):
@@ -307,7 +325,8 @@ write_submission(f"{WORK}/submission_mlp.tsv", test_ids, mlp_blocks)
 
 
 # %% [CELL 6] (optional) DIAMOND homology label transfer -------------------
-# !conda install -y -c bioconda diamond   ||  !apt-get -y install diamond-aligner
+subprocess.run(["apt-get", "install", "-y", "-q", "diamond-aligner"], check=False)
+
 def diamond_homology():
     db = f"{WORK}/traindb"
     subprocess.run(["diamond", "makedb", "--in", TRAIN_FASTA, "-d", db], check=True)
@@ -330,28 +349,30 @@ def diamond_homology():
         out.append((vocab, sc))
     return out
 
-# hom_blocks = diamond_homology()   # uncomment if diamond is available
+hom_blocks = diamond_homology()
 
 
 # %% [CELL 7] ensemble + final submission ----------------------------------
-# taxon prior replaces the plain global naive as the cheap "prior" source.
-W = {"mlp": 0.6, "homology": 0.28, "taxon": 0.12}
+W = {"mlp": 0.62, "homology": 0.28, "taxon": 0.10}
 final = []
 for k, aspect in enumerate(ASPECTS):
     vocab = build_vocab(terms, dag, aspect); pairs = dag.ancestor_pairs(vocab)
-    acc = W["mlp"] * mlp_blocks[k][1]
-    wsum = W["mlp"]
-    # taxon prior (CELL 3b)
+    acc = W["mlp"] * mlp_blocks[k][1]; wsum = W["mlp"]
     try:
         acc = acc + W["taxon"] * tax_blocks[k][1]; wsum += W["taxon"]
     except NameError:
-        pass
-    # homology (CELL 6)
+        print("WARN: tax_blocks missing (run CELL 3b) -> taxon prior skipped")
     try:
         acc = acc + W["homology"] * hom_blocks[k][1]; wsum += W["homology"]
     except NameError:
-        pass
+        print("WARN: hom_blocks missing (run CELL 6) -> homology skipped")
     acc = GODag.propagate_scores(acc / wsum, pairs)
     final.append((vocab, acc))
-write_submission(f"{WORK}/submission.tsv", test_ids, final)
-print("done -> /kaggle/working/submission.tsv")
+
+write_submission(f"{WORK}/submission.tsv", test_ids, final, min_score=0.01)
+
+print("\nfinal format check (must be 3 tab-separated cols, NO surrounding quotes):")
+with open(f"{WORK}/submission.tsv") as f:
+    for _ in range(5):
+        print(repr(f.readline().rstrip("\n")))
+print("\nsubmit -> /kaggle/working/submission.tsv")

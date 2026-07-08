@@ -74,6 +74,40 @@ def build_label_matrix(terms_df, godag, aspect, vocab, protein_order):
     return Y
 
 
+def load_taxonomy(path):
+    """{protein_id: taxon_id} from a 2-column tsv (with or without header).
+
+    encoding='latin1': some taxon-list rows contain non-UTF8 bytes.
+    """
+    df = pd.read_csv(path, sep="\t", header=None, dtype=str, encoding="latin1")
+    if not str(df.iloc[0, 1]).strip().isdigit():   # drop a header row if present
+        df = df.iloc[1:]
+    return dict(zip(df.iloc[:, 0].str.strip(), df.iloc[:, 1].str.strip()))
+
+
+def taxon_prior(Y, row_tax, query_tax, alpha=C.TAXON_ALPHA):
+    """Species-conditioned term frequency, smoothed toward the global freq.
+
+    Y         : [N, V] training label matrix (rows aligned to `row_tax`)
+    row_tax   : taxon id per training row
+    query_tax : taxon id per query protein -> returns [len(query), V]
+    Unseen taxa fall back to the global frequency.
+    """
+    g = Y.mean(0)
+    sums, cnts = {}, {}
+    for i, tx in enumerate(row_tax):
+        if tx not in sums:
+            sums[tx] = np.zeros(Y.shape[1], np.float64)
+            cnts[tx] = 0
+        sums[tx] += Y[i]
+        cnts[tx] += 1
+    prior = {tx: (sums[tx] + alpha * g) / (cnts[tx] + alpha) for tx in sums}
+    out = np.empty((len(query_tax), Y.shape[1]), np.float32)
+    for r, tx in enumerate(query_tax):
+        out[r] = prior.get(tx, g)
+    return out
+
+
 def load_ia(vocab):
     """Information-accretion weights aligned to `vocab` (1.0 if missing/no file)."""
     w = np.ones(len(vocab), dtype=np.float64)

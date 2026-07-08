@@ -1,10 +1,11 @@
 """Blend MLP + homology (+ naive) predictions and write the final submission.
 
-Reads any work/pred_*_<aspect>.npz produced by the earlier scripts, aligns them
-to a common per-aspect vocab, blends with configurable weights, re-propagates up
-the DAG, and writes one submission TSV.
+Reads any work/pred_*_<aspect>.npz produced by the earlier scripts (mlp,
+homology, taxon), aligns them to a common per-aspect vocab, blends with
+configurable weights, re-propagates up the DAG, and writes one submission TSV.
 
-Run:  python -m scripts.05_ensemble --weights mlp=0.6,homology=0.35,naive=0.05
+Run:  python -m scripts.05_ensemble --weights mlp=0.62,homology=0.28,taxon=0.10
+(default weights come from config.ENSEMBLE_WEIGHTS)
 """
 import sys, pathlib, argparse, glob, re
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -18,14 +19,16 @@ from cafa5.submission import write_submission
 
 
 def source_of(fname):
-    m = re.match(r"pred_(mlp|homology|naive)", pathlib.Path(fname).stem)
+    m = re.match(r"pred_(mlp|homology|taxon|naive)", pathlib.Path(fname).stem)
     return m.group(1) if m else "other"
 
 
 def main():
+    default_w = ",".join(f"{k}={v}" for k, v in C.ENSEMBLE_WEIGHTS.items())
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", default="mlp=0.6,homology=0.35,naive=0.05")
-    ap.add_argument("--out", default=str(C.WORK_DIR / "submission_ensemble.tsv"))
+    ap.add_argument("--weights", default=default_w)
+    ap.add_argument("--out", default=str(C.WORK_DIR / "submission.tsv"))
+    ap.add_argument("--min-score", type=float, default=C.FINAL_MIN_SCORE)
     args = ap.parse_args()
     weights = dict(kv.split("=") for kv in args.weights.split(","))
     weights = {k: float(v) for k, v in weights.items()}
@@ -73,8 +76,12 @@ def main():
         acc = GODag.propagate_scores(acc, pairs)
         blocks.append((vocab, acc))
 
-    write_submission(args.out, test_ids, blocks)
+    write_submission(args.out, test_ids, blocks, min_score=args.min_score)
     print("\nwrote", args.out)
+    print("format check (3 tab cols, no surrounding quotes):")
+    with open(args.out) as fh:
+        for _ in range(3):
+            print(" ", repr(fh.readline().rstrip("\n")))
 
 
 if __name__ == "__main__":

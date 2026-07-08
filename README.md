@@ -24,6 +24,21 @@ final = blend( PLM-MLP  +  homology label-transfer  +  per-taxon prior )
 > Folding models (CHAI-1 / Boltz-2) are intentionally **not** used: huge compute,
 > no demonstrated F-max gain here. The high-return second signal is homology.
 
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data-flow diagram.
+
+```mermaid
+flowchart LR
+    OBO["go-basic.obo"] --> DAG["GO DAG"]
+    FA["sequences"] --> EMB["ESM-2 emb"] -->|align by id| MLP["MLP"]
+    FA --> DMD["DIAMOND"] --> HOM["homology"]
+    TAXI["taxonomy"] --> TAX["taxon prior"]
+    DAG --> MLP & HOM & TAX
+    MLP --> ENS["blend .62/.28/.10"]
+    HOM --> ENS
+    TAX --> ENS
+    ENS --> PROP["DAG propagate"] --> SUB["submission.tsv"]
+```
+
 ## Layout
 
 ```
@@ -38,13 +53,15 @@ scripts/              runnable pipeline stages (see "Run order")
   00_selftest.py      synthetic check of DAG + metric        (no data/GPU)
   01_naive_baseline.py
   02_embed.py         ESM-2 / ProtT5 embeddings              (GPU)
-  03_train_mlp.py     per-aspect MLP
+  03_train_mlp.py     per-aspect MLP (aligns embeddings by id)
+  03b_taxon_prior.py  per-taxon (species) naive prior
   04_homology.py      DIAMOND label transfer
   05_ensemble.py      blend + propagate + final submission
   build_kaggle_notebook.py   regenerate the Kaggle .ipynb from the .py
 kaggle/               self-contained, single-file version for Kaggle
   kaggle_cafa5.py     source of truth (cells split on `# %%`)
   kaggle_cafa5.ipynb  generated; "Import Notebook" on Kaggle and run top-to-bottom
+docs/ARCHITECTURE.md  data-flow diagrams + the alignment invariant
 tests/                pytest unit tests for the data-free core
 ```
 
@@ -66,8 +83,9 @@ python -m scripts.01_naive_baseline             # baseline submission + CV numbe
 python -m scripts.02_embed --model esm2 --split train
 python -m scripts.02_embed --model esm2 --split test
 python -m scripts.03_train_mlp --model esm2     # add ,t5 once you also embed t5
+python -m scripts.03b_taxon_prior               # per-taxon prior
 python -m scripts.04_homology                   # needs the `diamond` binary
-python -m scripts.05_ensemble --weights mlp=0.6,homology=0.35,naive=0.05
+python -m scripts.05_ensemble                   # uses config.ENSEMBLE_WEIGHTS
 ```
 
 ## Quickstart (Kaggle)
@@ -97,12 +115,26 @@ python -m scripts.05_ensemble --weights mlp=0.6,homology=0.35,naive=0.05
 4. MLP width/epochs; `TOP_TERMS_PER_ASPECT`.
 5. Per-taxon prior strength (`ALPHA`).
 
+## Pitfalls (learned the hard way)
+
+- **Embedding/label alignment** — embeddings are saved in FASTA order, labels use
+  sorted ids. Always realign by id (`load_aligned` / `load_emb`) so `X[i]` and
+  `Y[i]` are the same protein. Getting this wrong scores ≈ **0.01**, not an error.
+- **Submission format** — tab-separated, **no header**, `GO:` prefix, scores in
+  `(0,1]`. Do **not** write a comma CSV, and do **not** build a single joined
+  column then `to_csv(sep="\t")` (pandas wraps each line in quotes → parser fails).
+  `write_submission` writes the correct raw TSV.
+- **Taxonomy file encoding** — `testsuperset-taxon-list.tsv` has non-UTF8 bytes;
+  read with `encoding="latin1"`.
+- **Silent ensemble drop** — the `try/except NameError` around each source means a
+  missing block (e.g. `tax_blocks`) is skipped silently. Check the printed weights.
+
 ## Notes
 
 - CAFA 5 is a **file-submission** competition, so Internet may stay ON — no offline
   model constraints.
 - The full ESM-2 pass over ~140k sequences takes hours even on GPU. Prototype on a
-  subset first.
+  subset first, or split into two notebooks (see docs/ARCHITECTURE.md).
 
 ## License
 

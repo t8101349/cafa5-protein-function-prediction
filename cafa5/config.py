@@ -20,7 +20,9 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 TRAIN_FASTA   = DATA_DIR / "Train" / "train_sequences.fasta"
 TRAIN_TERMS   = DATA_DIR / "Train" / "train_terms.tsv"
 OBO_FILE      = DATA_DIR / "Train" / "go-basic.obo"
+TRAIN_TAX     = DATA_DIR / "Train" / "train_taxonomy.tsv"
 TEST_FASTA    = DATA_DIR / "Test (Targets)" / "testsuperset.fasta"
+TEST_TAX      = DATA_DIR / "Test (Targets)" / "testsuperset-taxon-list.tsv"
 IA_FILE       = DATA_DIR / "IA.txt"
 
 # ---- the three GO sub-ontologies ----
@@ -41,5 +43,12 @@ TOP_TERMS_PER_ASPECT = {"BPO": 1500, "CCO": 800, "MFO": 1000}
 # only experimental evidence is trustworthy for training labels
 EXPERIMENTAL_EVIDENCE = {"EXP", "IDA", "IPI", "IMP", "IGI", "IEP", "TAS", "IC"}
 
+# per-taxon prior: backoff strength toward the global frequency
+TAXON_ALPHA = 50.0
+
+# default ensemble weights (source -> weight); tune on CV
+ENSEMBLE_WEIGHTS = {"mlp": 0.62, "homology": 0.28, "taxon": 0.10}
+
 MAX_TERMS_PER_PROTEIN = 1500   # Kaggle submission cap
+FINAL_MIN_SCORE = 0.01         # drop scores below this in the final submission
 SEED = 42
